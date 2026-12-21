@@ -8,10 +8,12 @@ from consts.running_consts import LOG_DIR, LOG_MAPPING, DEFAULT_LOG
 
 class LogManager(object):
     def __init__(self, thread_holder="core"):
+        """初始化指定的日志记录器。"""
         self.logger = self.set_log_handler(thread_holder)
 
     @staticmethod
     def set_log_handler(thread_holder):
+        """创建或复用日志文件处理器。"""
         os.makedirs(LOG_DIR, exist_ok=True)
 
         logger = logging.getLogger(thread_holder)
@@ -34,15 +36,19 @@ class LogManager(object):
         return logger
 
     def info(self, info_str):
+        """记录普通信息。"""
         return self.logger.info(info_str)
 
     def warning(self, warning_str):
+        """记录警告信息。"""
         return self.logger.warning(warning_str)
 
     def error(self, error_str):
+        """记录错误信息。"""
         return self.logger.error(error_str)
 
     def shut_down(self):
+        """关闭并移除日志处理器。"""
         for h in self.logger.handlers[:]:
             h.close()
             self.logger.removeHandler(h)

@@ -9,6 +9,7 @@ GB = 1 << 30
 # log consts
 
 def get_base_dir():
+    """获取源码或程序所在的基础目录。"""
     if getattr(sys, 'frozen', False):
         # exe 运行环境, 取exe当前目录
         base_dir = os.path.dirname(sys.executable)

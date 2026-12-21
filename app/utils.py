@@ -8,6 +8,7 @@ TCP_CONFIG_PATH = RESOURCE_DIR / 'tcp.json'
 
 
 def load_config(plc_keys, tcp_keys):
+    """读取 PLC 和希听的连接配置。"""
     saved = {}
     for path, keys in ((PLC_CONFIG_PATH, plc_keys), (TCP_CONFIG_PATH, tcp_keys)):
         if path.exists():
@@ -19,6 +20,7 @@ def load_config(plc_keys, tcp_keys):
 
 
 def save_config(values, path, keys):
+    """将指定配置保存到文件。"""
     RESOURCE_DIR.mkdir(parents=True, exist_ok=True)
     data = {key: values[key] for key in keys}
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')

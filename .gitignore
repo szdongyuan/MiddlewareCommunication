@@ -5,3 +5,18 @@ __pycache__/
 log/
 resources/plcconfig.json
 resources/tcp.json
+
+# 本地打包产物
+/build/
+/dist/
+/release/
+
+# 联调临时副本和测试目录
+/sn_working_copy/
+/hsdk_stage/
+/hsdk_stage.tar
+/hsdk_test_temp*/
+/hsdk_test_variable*/
+/hsdk_original_backup/
+/hsdk_variable_backup/
+/.pytest_cache/

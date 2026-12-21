@@ -1,62 +1,38 @@
 import struct
 import unittest
-import json
 
-import snap7.util
-
-from app.main_window import parse_config
-from app.plc_layout import TESTER_STATUS_BYTE, RESULTS_BYTE, DB_LAYOUT_END
+from app.main_window import parse_config, HeartbeatMonitor, FIELDS
+from app.plc_layout import SN_OFFSETS, RESULT_OFFSETS, RESULT_END
 from app.plc_results import encode_station_results
-from app.service.plc_bridge_service import PlcService
-from app.tcp_messages import encode_station_sn_codes
 
 
 class PlcLayoutTests(unittest.TestCase):
-    def test_sn_message_is_framed_and_preserves_station_order(self):
-        data = encode_station_sn_codes(['A', 'B', 'C', 'D'])
-        self.assertTrue(data.endswith(b'\n'))
-        self.assertEqual(json.loads(data), {'type': 'station_sn_codes', 'sn_codes': ['A', 'B', 'C', 'D']})
-        with self.assertRaises(ValueError):
-            encode_station_sn_codes(['A'])
+    def test_heartbeat_timeout_resets_on_change(self):
+        monitor = HeartbeatMonitor()
+        monitor.observe(0, 0)
+        monitor.observe(1, 4)
+        monitor.observe(1, 8)
+        with self.assertRaises(TimeoutError):
+            monitor.observe(1, 9)
 
-    def test_result_encoding_and_offsets(self):
-        stations = [dict(station=i, round_id='r', forward='OK', reverse='NG',
-                         forward_spl=12.5, reverse_spl=34.5) for i in range(1, 5)]
-        data = encode_station_results(stations)
-        self.assertEqual((TESTER_STATUS_BYTE, RESULTS_BYTE, DB_LAYOUT_END), (132, 134, 182))
-        self.assertEqual(len(data), 48)
-        for i in range(4):
-            self.assertEqual(struct.unpack_from('>hfhf', data, i * 12), (1, 12.5, 0, 34.5))
+    def test_connection_config_uses_project_7(self):
+        cfg = {key: default for key, _, default in FIELDS}
+        cfg['plc_ip'] = '127.0.0.1'
+        self.assertEqual(parse_config(cfg)['db'], 2)
+        self.assertEqual(SN_OFFSETS, (500, 600, 700, 800))
+        self.assertEqual(RESULT_OFFSETS, (1400, 1420, 1440, 1470))
+        self.assertEqual(RESULT_END, 1484)
 
-    def test_read_four_strings_and_reject_bad_header(self):
-        class Client:
-            def __init__(self):
-                self.data = bytearray(128)
-                for i in range(4):
-                    field = bytearray(32)
-                    snap7.util.set_string(field, 0, f'SN{i + 1}', 30)
-                    self.data[i * 32:(i + 1) * 32] = field
+    def test_incomplete_directions_never_count_as_complete(self):
+        for bad in (None, float('nan'), 1e50, True):
+            items = [dict(station=2, round_id='a', forward='OK', reverse='NG',
+                          forward_spl=0., reverse_spl=bad)]
+            rows, missing = encode_station_results(items, 2, 'a')
+            self.assertEqual(len(missing), 3)
+            self.assertEqual(struct.unpack('>hfhf', rows[1]), (1, 0., -1, -1.))
 
-            def db_read(self, db, start, size):
-                self.args = db, start, size
-                return self.data
-
-        service = PlcService('127.0.0.1', 0, 1, 1, 0, 2)
-        service.client = Client()
-        self.assertEqual(service.read_station_sn_codes(), ['SN1', 'SN2', 'SN3', 'SN4'])
-        self.assertEqual(service.client.args, (1, 4, 128))
-        service.client.data[0] = 20
-        with self.assertRaises(ValueError):
-            service.read_station_sn_codes()
-
-    def test_reject_input_address_overlapping_new_layout(self):
-        config = dict(plc_ip='127.0.0.1', rack='0', slot='1', db='1', heartbeat_byte='0',
-                      command_byte='2', interval='200', a_host='127.0.0.1', a_port='9000')
-        parse_config(config)
-        config['command_byte'] = '134'
-        with self.assertRaises(ValueError):
-            parse_config(config)
-
-
-if __name__ == '__main__':
-    unittest.main()
+    def test_round_and_station_checks(self):
+        item = dict(station=1, round_id='a')
+        for bad in [[item, item], [dict(item, station=2)], [dict(item, round_id='b')]]:
+            with self.assertRaises(ValueError):
+                encode_station_results(bad, 1, 'a')
