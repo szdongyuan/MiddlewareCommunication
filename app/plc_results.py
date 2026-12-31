@@ -1,14 +1,26 @@
 """按希听的判定编码各工位的结果，不计算总判定。"""
 import struct
 
+DIRECTIONS = (('forward', '正转'), ('reverse', '反转'))
 
-def _encode_direction(verdict, value):
-    """只接受有效判定和有限的 REAL 数值。"""
-    if verdict not in ('OK', 'NG') or type(value) not in (float, int):
-        return None
-    if not -3.4028234663852886e38 <= value <= 3.4028234663852886e38:
-        return None
-    return struct.pack('>hf', 1 if verdict == 'OK' else 2, value)
+
+def _valid_direction(verdict, value):
+    """日志和 PLC 写入共用同一套判定及 REAL 数值检查。"""
+    return (verdict in ('OK', 'NG') and type(value) in (float, int)
+            and -3.4028234663852886e38 <= value <= 3.4028234663852886e38)
+
+
+def format_station_results(stations, codes, station_count):
+    """按工位匹配本轮 SN，显示希听返回的原始声压级。"""
+    indexed = {item['station']: item for item in stations}
+    for number in range(1, station_count + 1):
+        item = indexed.get(number, {})
+        parts = [f'【希听分析结果】工位 {number}  SN={codes[number - 1]}']
+        for direction, label in DIRECTIONS:
+            verdict, value = item.get(direction), item.get(direction + '_spl')
+            result = f'{verdict} {value} dB' if _valid_direction(verdict, value) else '结果缺失或无效'
+            parts.append(f'{label} {result}')
+        yield '  |  '.join(parts)
 
 
 def encode_station_results(stations, station_count, round_id):
@@ -30,9 +42,11 @@ def encode_station_results(stations, station_count, round_id):
     for number in range(1, 5):
         item = indexed.get(number, {})
         row = bytearray()
-        for direction, label in (('forward', '正转'), ('reverse', '反转')):
-            field = _encode_direction(item.get(direction), item.get(direction + '_spl'))
-            if field is None:
+        for direction, label in DIRECTIONS:
+            verdict, value = item.get(direction), item.get(direction + '_spl')
+            if _valid_direction(verdict, value):
+                field = struct.pack('>hf', 1 if verdict == 'OK' else 2, value)
+            else:
                 field = struct.pack('>hf', -1, -1.0)
                 if number <= station_count:
                     missing.append(f'工位 {number} {label}')

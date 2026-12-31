@@ -13,28 +13,29 @@ from app.plc_layout import (INPUT_BITS, OUTPUT_BITS, RESULT_END, RESULT_OFFSETS,
 class PlcService:
     """由调用方在线程内依次使用；断线或读写错误交由调用方处理。"""
 
-    def __init__(self, ip, rack, slot, db_number):
+    def __init__(self, ip, db_number):
         """保存 PLC 连接参数。"""
         self.ip = ip
-        self.rack = rack
-        self.slot = slot
         self.db_number = db_number
         self.client = None
         self.logger = LogManager.set_log_handler('core')
         self.signal_log = self.logger.info
         self._last_bits = {}
+        self.tester_heartbeat = None
 
     def connect(self):
         """连接 PLC 并创建通信客户端。"""
         if self.client is not None:
             return
-        self.logger.info('连接 PLC: ip=%s rack=%s slot=%s DB%s', self.ip, self.rack, self.slot, self.db_number)
+        # 与华石电科联调简版一致，使用 Snap7 默认连接类型。
+        self.logger.info('连接 PLC: ip=%s rack=0 slot=1 port=102 DB%s', self.ip, self.db_number)
         client = snap7.client.Client()
         try:
-            client.connect(self.ip, self.rack, self.slot)
-        except Exception:
-            self.logger.exception('PLC 连接失败')
+            client.connect(self.ip, 0, 1, 102)
+        except Exception as exc:
             client.destroy()
+            if 'unreachable peer' in str(exc).lower():
+                raise ConnectionError(f'无法连接 PLC {self.ip}:102，请检查网线、IP 和 S7 服务（{exc}）') from exc
             raise
         self.client = client
         self._last_bits.clear()
@@ -67,7 +68,7 @@ class PlcService:
 
     def _record_bit(self, name, address, value, *, written=False):
         """只记录非心跳信号的变化，相同值不重复记录。"""
-        if name in ('PlcHeartbeat', 'TesterHeartbeat'):
+        if name == 'TesterHeartbeat':
             return
         old = self._last_bits.get(name)
         self._last_bits[name] = value
@@ -91,6 +92,8 @@ class PlcService:
         for signals in (INPUT_BITS, OUTPUT_BITS):
             for name, (byte, bit) in signals.items():
                 value = bool(data[byte - 20] & (1 << bit))
+                if name == 'TesterHeartbeat':
+                    self.tester_heartbeat = value
                 self._record_bit(name, (byte, bit), value)
                 if name in INPUT_BITS:
                     inputs[name] = value

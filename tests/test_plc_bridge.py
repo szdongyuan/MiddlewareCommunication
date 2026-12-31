@@ -15,6 +15,7 @@ class BridgeTests(unittest.TestCase):
         self.stop = threading.Event()
         self.host = SimpleNamespace(stop_event=self.stop, logger=Mock(), emit=Mock())
         self.io = Mock()
+        self.io.tester_heartbeat = False
         self.bits = dict.fromkeys(INPUT_BITS, False)
         self.bits['InitCommand'] = True
         self.io.read_inputs.side_effect = lambda: dict(self.bits)
@@ -22,7 +23,8 @@ class BridgeTests(unittest.TestCase):
         self.client, self.peer = socket.socketpair()
         self.peer.settimeout(3)
         self.stream = self.peer.makefile('rb')
-        self.config = dict(plc_ip='localhost', rack=0, slot=1, db=2, a_host='localhost', a_port=9000, interval=10)
+        self.config = dict(plc_ip='127.0.0.1', subnet_mask='255.255.255.0', db=1,
+                           a_host='localhost', a_port=9000, interval=10)
         self.worker = threading.Thread(target=MainWindow.run_bridge, args=(self.host, self.config))
         for mock in (patch('app.main_window.PlcService', return_value=self.io),
                      patch('app.main_window.socket.create_connection', return_value=self.client)):

@@ -148,9 +148,26 @@ class WorkflowTests(unittest.TestCase):
         self.reverse()
         rid = self.flow.request_id
         self.poll(InitCommand=True)
+        self.flow.log.reset_mock()
         self.reply('plc_results', request_id=rid, stations=[self.station])
         self.plc.write_results.assert_not_called()
+        self.flow.log.assert_not_called()
         self.assertEqual(self.flow.phase, 'initializing')
+
+    def test_log_results_once_in_station_order_with_current_sn(self):
+        self.reverse()
+        self.flow.station_count = 2
+        self.flow.codes = ['A111', 'B222', '', '']
+        stations = [dict(self.station, station=2, forward='NG', forward_spl=42.123456),
+                    self.station]
+        self.flow.log.reset_mock()
+        self.reply('plc_results', stations=stations)
+        self.reply('plc_results', stations=stations)
+        self.assertEqual(self.flow.log.call_args_list, [
+            call('【希听分析结果】工位 1  SN=A111  |  正转 OK 35.0 dB  |  反转 NG 50.0 dB'),
+            call('【希听分析结果】工位 2  SN=B222  |  正转 NG 42.123456 dB  |  反转 NG 50.0 dB'),
+            call('16 个字段已写入，等待 PLC 读取结果和下一轮读码'),
+        ])
 
     def test_standby_after_results_waits_for_reverse_reset(self):
         self.reverse()
@@ -200,6 +217,7 @@ class WorkflowTests(unittest.TestCase):
     def test_missing_result_or_plc_error_does_not_publish(self):
         self.reverse()
         self.reply('plc_error', stations=[dict(self.station, reverse=None)], message='失败')
+        self.flow.log.assert_any_call('【希听分析结果】工位 1  SN=S1  |  正转 OK 35.0 dB  |  反转 结果缺失或无效')
         self.plc.write_results.assert_called_once()
         self.plc.write_bit.assert_called_with('RevDone', True)
         self.assertEqual(self.flow.phase, 'interrupted')
