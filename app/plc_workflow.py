@@ -2,7 +2,7 @@
 import time
 import uuid
 
-from app.plc_results import encode_station_results
+from app.plc_results import encode_station_results, format_station_results
 
 TIMEOUT = 120
 
@@ -119,13 +119,16 @@ class PlcWorkflow:
 
     def _save_results(self, message):
         """在 M22.3 之后写入各工位数据，全部成功后才发布 M22.6。"""
+        stations = message.get('stations')
         try:
-            rows, missing = encode_station_results(message.get('stations'), self.station_count, self.round_id)
+            rows, missing = encode_station_results(stations, self.station_count, self.round_id)
         except ValueError as exc:
             self.interrupt(str(exc))
             return
         if not self._can_publish():
             return
+        for line in format_station_results(stations, self.codes, self.station_count):
+            self.log(line)
         self.plc.write_results(rows)
         if not self._can_publish():
             return

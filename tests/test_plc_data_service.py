@@ -13,13 +13,13 @@ from app.service.plc_connection import PlcService
 
 
 class LocalPLC:
-    """仅在本机随机端口提供内存 M 区和 DB2。"""
+    """仅在本机随机端口提供内存 M 区和 DB1。"""
     def __enter__(self):
         self.server = Server(log=False)
         self.m = (ctypes.c_uint8 * 64)()
         self.db = (ctypes.c_uint8 * 1484)()
         self.server.register_area(SrvArea.MK, 0, self.m)
-        self.server.register_area(SrvArea.DB, 2, self.db)
+        self.server.register_area(SrvArea.DB, 1, self.db)
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             self.port = sock.getsockname()[1]
@@ -36,7 +36,7 @@ class PlcDataTests(unittest.TestCase):
         server = LocalPLC()
         self.memory = server.__enter__()
         self.addCleanup(server.__exit__)
-        self.plc = PlcService('127.0.0.1', 0, 1, 2)
+        self.plc = PlcService('127.0.0.1', 1)
         self.plc.client = snap7.client.Client()
         self.plc.client.connect('127.0.0.1', 0, 1, server.port)
         self.addCleanup(self.plc.disconnect)
@@ -46,7 +46,7 @@ class PlcDataTests(unittest.TestCase):
         m = self.memory.m
         m[20] = 0b11101001
         self.assertEqual({k for k, v in self.plc.read_inputs().items() if v},
-                         {'FwdStart', 'ReadSnCommand', 'PlcHeartbeat'})
+                         {'FwdStart', 'ReadSnCommand'})
         m[22] = 0xb0
         self.plc.write_bit('ReadSnDone', True)
         self.assertEqual(m[22], 0xb2)
@@ -76,10 +76,13 @@ class PlcDataTests(unittest.TestCase):
         self.plc.write_bit('ReadSnDone', False)
         self.plc.read_inputs()
         self.plc.write_bit('TesterHeartbeat', True)
+        self.assertIs(self.plc.tester_heartbeat, False)
         self.plc.read_inputs()
+        self.assertIs(self.plc.tester_heartbeat, True)
         self.memory.m[20] = 0
         self.plc.write_bit('TesterHeartbeat', False)
         self.plc.read_inputs()
+        self.assertIs(self.plc.tester_heartbeat, False)
         self.assertEqual(lines, [
             '【上位机读到】M20.3 ReadSnCommand（读码请求）0 → 1',
             '【上位机写入】M22.1 ReadSnDone（读码成功）0 → 1',
@@ -113,7 +116,7 @@ class PlcDataTests(unittest.TestCase):
         for bad in (b'OLD', bytes([29, 1, 65]), bytes([30, 31]), bytes([30, 0]),
                     bytes([30, 1, 32]), bytes([30, 1, 0]), bytes([30, 1, 255])):
             self.memory.db[500:532] = bad.ljust(32, b'A')
-            with self.subTest(data=bad), self.assertRaisesRegex(ValueError, r'工位 1 DB2\.DBB500'):
+            with self.subTest(data=bad), self.assertRaisesRegex(ValueError, r'工位 1 DB1\.DBB500'):
                 self.plc.read_sns(1)
 
     def test_noncontiguous_results_preserve_every_padding_byte(self):

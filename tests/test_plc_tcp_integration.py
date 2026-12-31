@@ -19,31 +19,34 @@ from tests.test_plc_data_service import LocalPLC
 
 class TcpIntegrationTests(unittest.TestCase):
     @unittest.skipUnless(os.getenv('PLC_SIM_DIR'), '需设置模拟端路径')
-    def test_simulator_writes_native_string30(self):
+    def test_simple_simulator_writes_string30_and_reads_both_headers(self):
         with patch.object(sys, 'path', [os.environ['PLC_SIM_DIR'], *sys.path]):
             import plcgetdata as plc
         client = Mock()
         for bad in ('X' * 31, '中文', 'X\n'):
             with self.assertRaises(ValueError):
-                plc.write_simulated_sns(client, 2, ['A', 'B', '', bad])
+                plc.write_simulated_sns(client, 1, ['A', 'B', '', bad])
         client.db_write.assert_not_called()
         codes = ['A1111', 'B' * 30, '', 'D']
         expected = [bytes([30, len(code)]) + code.encode('ascii').ljust(30, b'\x00') for code in codes]
-        client.db_read.side_effect = expected
-        plc.write_simulated_sns(client, 2, codes)
+        memory = dict(zip(plc.SN_OFFSETS, expected))
+        client.db_read.side_effect = lambda db, offset, size: memory[offset][:size]
+        plc.write_simulated_sns(client, 1, codes)
         self.assertEqual([call.args for call in client.db_write.call_args_list],
-                         [(2, offset, data) for offset, data in zip((500, 600, 700, 800), expected)])
-        client.db_read.side_effect = [bytes([30, 2]) + b'AB' + b'Z' * 28, *expected[1:]]
-        self.assertEqual(plc.read_sns(client, 2), ['AB', *codes[1:]])
-        client.db_read.side_effect = [bytes([30, 31]) + b'A' * 30]
-        with self.assertRaisesRegex(ValueError, 'STRING'):
-            plc.read_sns(client, 2)
+                         [(1, offset, data) for offset, data in zip((500, 600, 700, 800), expected)])
+        memory[500] = bytes([30, 2]) + b'AB' + b'Z' * 28
+        self.assertEqual(plc.read_sns(client, 1), ['AB', *codes[1:]])
+        memory[500] = bytes([2]) + b'AB' + b'Z' * 28
+        self.assertEqual(plc.read_sns(client, 1), ['AB', *codes[1:]])
+        memory[500] = bytes([31]) + b'A' * 30
+        with self.assertRaisesRegex(ValueError, '长度'):
+            plc.read_sns(client, 1)
 
     @unittest.skipUnless(os.getenv('PLC_SIM_DIR'), '需设置模拟端路径')
     def test_simulator_waits_for_new_standby_before_sn(self):
         with patch.object(sys, 'path', [os.environ['PLC_SIM_DIR'], *sys.path]):
             from plc_gui import Worker, plc
-        worker = Worker({'db': 2, 'timeout': 10})
+        worker = Worker({'db': 1})
         worker.write_bit = Mock()
         bits = dict.fromkeys(plc.REQUESTS + plc.FEEDBACK, False)
         bits[plc.TESTER_STATUS] = True
@@ -64,7 +67,7 @@ class TcpIntegrationTests(unittest.TestCase):
         bits[plc.TESTER_STATUS] = False
         worker.handle('sn', bits)
         self.assertIsNone(worker.pending)
-        for address in plc.FEEDBACK:
+        for address in (plc.PLC_HEARTBEAT,) + plc.FEEDBACK:
             for value in (False, True):
                 with self.assertRaises(ValueError):
                     plc.write_signal(Mock(), address, value)
@@ -72,8 +75,8 @@ class TcpIntegrationTests(unittest.TestCase):
     @unittest.skipUnless(os.getenv('PLC_SIM_DIR'), '需设置模拟端路径')
     def test_init_timeout_includes_pulse_and_requires_new_standby(self):
         with patch.object(sys, 'path', [os.environ['PLC_SIM_DIR'], *sys.path]):
-            from plc_gui import DEFAULTS, Worker, plc
-        self.assertEqual(DEFAULTS['timeout'], 60)
+            from plc_gui import DEFAULTS, REQUEST_TIMEOUT, Worker, plc
+        self.assertEqual(REQUEST_TIMEOUT, 60)
         worker = Worker(DEFAULTS)
         worker.write_bit = Mock()
         bits = dict.fromkeys(plc.REQUESTS + plc.FEEDBACK, False)
@@ -91,14 +94,15 @@ class TcpIntegrationTests(unittest.TestCase):
             clock.return_value = 60.5
             bits[plc.TESTER_STATUS] = True
             worker.update_cycle(bits)
-            self.assertEqual(worker.phase, '等待初始化前复位')
+            self.assertEqual(worker.phase, '待初始化')
+            worker.handle('reset', bits)
             clock.return_value = 61
             worker.update_cycle(bits)
             worker.write_bit.assert_called_with(plc.INIT, True)
             self.assertTrue(all(c.args[0] == plc.INIT for c in worker.write_bit.call_args_list))
 
     @unittest.skipUnless(os.getenv('PLC_SIM_DIR'), '需设置模拟端路径')
-    def test_each_timeout_ignores_late_ack_and_reinitializes(self):
+    def test_each_timeout_ignores_late_ack_and_waits_for_manual_init(self):
         with patch.object(sys, 'path', [os.environ['PLC_SIM_DIR'], *sys.path]):
             from plc_gui import DEFAULTS, Worker, plc
         for request, response, phase in (
@@ -128,9 +132,10 @@ class TcpIntegrationTests(unittest.TestCase):
                 worker.update_cycle(bits)
                 self.assertIsNone(worker.codes)
                 self.assertIsNone(worker.pending)
-                self.assertEqual(worker.phase, '等待初始化前复位')
+                self.assertEqual(worker.phase, '待初始化')
                 if request:
                     worker.write_bit.assert_called_with(request, False)
+                worker.handle('reset', bits)
                 clock.return_value = 60.5
                 worker.update_cycle(bits)
                 worker.write_bit.assert_called_with(plc.INIT, True)
@@ -181,7 +186,7 @@ class TcpIntegrationTests(unittest.TestCase):
     def test_two_rounds_and_recovery(self):
         with patch.object(sys, 'path', [os.environ['HSDK_SOURCE_DIR'], os.environ['PLC_SIM_DIR'], *sys.path]):
             from ui.sequence.tcp_service_dialog import TcpServiceDialog
-            from plc_gui import LOG, Worker, Window, setup_logging
+            from plc_simple import LOG, SimpleWindow, setup_logging
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         folder = Path(temp.name)
@@ -190,10 +195,13 @@ class TcpIntegrationTests(unittest.TestCase):
         self.addCleanup(handler.close)
         self.addCleanup(LOG.removeHandler, handler)
         qt = QApplication.instance() or QApplication([])
-        window = Window()
+        window = SimpleWindow()
+        self.assertEqual(window.test_sn_btn.text(), '测试读取工位 1 SN')
         self.assertTrue(hasattr(window, 'write_btn'))
         self.assertEqual([btn.text() for btn in window.actions],
                          ['初始化', '请求读码', '正转开始', '反转开始', '读取结果'])
+        sim = window.create_worker(dict(ip='127.0.0.1', mask='255.0.0.0', rack=0, slot=1,
+                                        tcp_port=102, db=1, interval_ms=50))
         window.close()
         dialog = TcpServiceDialog()
         self.assertTrue(dialog.server.listen(QHostAddress.LocalHost, 0))
@@ -204,15 +212,24 @@ class TcpIntegrationTests(unittest.TestCase):
             return True, ''
 
         dialog.set_plc_controller(SimpleNamespace(plc_initialize=lambda: (True, ''),
+                                                 set_tcp_service_running=Mock(),
+                                                 set_plc_initializing=Mock(), plc_finishing=False,
+                                                 plc_requires_initialization=lambda: False,
                                                  plc_station_count=lambda: 2, plc_start=start,
                                                  clear_plc_round=lambda: calls.append(('clear',))))
         stop = threading.Event()
-        host = SimpleNamespace(stop_event=stop, logger=Mock(), emit=lambda k, msg: log.append(msg))
-        cfg = dict(plc_ip='127.0.0.1', rack=0, slot=1, db=2, interval=50,
+        heartbeats = []
+
+        def emit(kind, msg):
+            if kind == 'heartbeat':
+                heartbeats.append(msg)
+            elif kind == 'log':
+                log.append(msg)
+
+        host = SimpleNamespace(stop_event=stop, logger=Mock(), emit=emit)
+        cfg = dict(plc_ip='127.0.0.1', subnet_mask='255.255.255.0', db=1, interval=50,
                    a_host='127.0.0.1', a_port=dialog.server.serverPort())
         runner = threading.Thread(target=MainWindow.run_bridge, args=(host, cfg))
-        sim = Worker(dict(ip='127.0.0.1', rack=0, slot=1, db=2, timeout=10,
-                          interval_ms=50, simulate_heartbeat=True))
         sim.message.connect(log.append)
         statuses = []
         sim.status_changed.connect(statuses.append)
@@ -229,8 +246,9 @@ class TcpIntegrationTests(unittest.TestCase):
 
         connect = snap7.client.Client.connect
         with LocalPLC() as server:
-            def local_connect(client, ip, rack, slot):
+            def local_connect(client, ip, rack, slot, tcp_port=102):
                 self.assertEqual(ip, '127.0.0.1')
+                self.assertEqual((rack, slot, tcp_port), (0, 1, 102))
                 return connect(client, ip, rack, slot, server.port)
 
             server.m[22] = 0xb0
@@ -268,6 +286,9 @@ class TcpIntegrationTests(unittest.TestCase):
                         dialog.publish_result(dict(type='plc_results', stations=stations, **ids))
                         wait_for(lambda: sim.phase == '结果可读')
                         wait_for(lambda: server.m[22] & 0x80)
+                        for i, code in enumerate(codes[:2], 1):
+                            self.assertEqual(log.count(f'【希听分析结果】工位 {i}  SN={code}  |  '
+                                                       f'正转 OK {20. + n} dB  |  反转 NG 32.0 dB'), 1)
                         self.assertEqual(server.m[22] & 0xfb, 0xf9)
                         sim.commands.put('read')
                         wait_for(lambda: len(result) == n + 1)
@@ -277,11 +298,12 @@ class TcpIntegrationTests(unittest.TestCase):
                         self.assertEqual(rows[1]['reverse'], 'NG')
                         self.assertEqual(rows[3]['reverse'], '未测试')
                     trace = (folder / 'plc_gui.log').read_text(encoding='utf-8')
-                    for title in ('PLC心跳', '上位机心跳'):
-                        for value in (0, 1):
-                            self.assertTrue(any(f'{title} {value}' in s for s in statuses))
+                    self.assertFalse(server.m[20] & 0x20)
+                    self.assertEqual(heartbeats[:3], ['0', '1', '0'])
+                    for value in (0, 1):
+                        self.assertTrue(any(f'上位机心跳 {value}' in s for s in statuses))
                     self.assertNotIn('Heartbeat', trace)
-                    self.assertNotIn('心跳', trace)
+                    self.assertNotIn('心跳', trace.replace('心跳只读。', ''))
                     self.assertFalse(any('Heartbeat' in text for text in log))
                     for text in ('【模拟 PLC 读到】M22.1 ReadSnDone（读码成功）0 → 1',
                                  '【模拟 PLC 读到】M22.1 ReadSnDone（读码成功）1 → 0'):
@@ -307,7 +329,7 @@ class TcpIntegrationTests(unittest.TestCase):
                     self.assertEqual(server.m[22] & 0xfb, 0xb0)
                     self.assertIsNone(sim.codes)
 
-                    # 加速本轮正转超时。不给手工复位，确认模拟端自动发起初始化。
+                    # 简版超时后撤销请求，等待手动初始化。
                     sim.commands.put('sn')
                     wait_for(lambda: sim.phase == '读码成功')
                     sim.commands.put('start')
@@ -316,8 +338,10 @@ class TcpIntegrationTests(unittest.TestCase):
                     before = len(log)
                     old_db = bytes(server.db)
                     sim.deadline = time.monotonic() - 1
-                    wait_for(lambda: sim.phase == '等待初始化前复位')
+                    wait_for(lambda: sim.phase == '待初始化')
                     self.assertFalse(server.m[20] & 1)
+                    self.assertNotIn('发送希听指令：initialize', log[before:])
+                    sim.commands.put('reset')
                     wait_for(lambda: calls[-1] == ('clear',))
                     dialog.publish_result(dict(type='forward_complete', request_id=expired_id, round_id='late'))
                     wait_for(lambda: sim.phase == '等待读码')
@@ -329,6 +353,9 @@ class TcpIntegrationTests(unittest.TestCase):
                     self.assertEqual(server.m[22] & 0xfb, 0xb0)
                     self.assertIsNone(sim.codes)
                     self.assertEqual(len(result), 2)
+                    self.assertFalse(server.m[20] & 0x20)
+                    self.assertGreater(len(heartbeats), 10)
+                    self.assertTrue(runner.is_alive())
                     host.logger.exception.assert_not_called()
                 finally:
                     stop.set()

@@ -1,11 +1,10 @@
-"""项目7的 M 区信号和标准数据块 PlcData [DB2]。"""
+"""项目7的 M 区信号和 DB1 数据地址。"""
 
 INPUT_BITS = {
     'FwdStart': (20, 0),
     'RevStart': (20, 1),
     'InitCommand': (20, 2),
     'ReadSnCommand': (20, 3),
-    'PlcHeartbeat': (20, 5),
 }
 # 上位机负责以下信号的置位和复位。M22.4、M22.5 和预留位不写。
 OUTPUT_BITS = {
@@ -18,7 +17,7 @@ OUTPUT_BITS = {
 }
 SIGNAL_LABELS = {
     'FwdStart': '正转开始', 'RevStart': '反转开始', 'InitCommand': '初始化',
-    'ReadSnCommand': '读码请求', 'PlcHeartbeat': 'PLC 心跳',
+    'ReadSnCommand': '读码请求',
     'FwdDone': '正转完成', 'ReadSnDone': '读码成功', 'TesterHeartbeat': '上位机心跳',
     'RevDone': '反转完成', 'AnalysisDone': '分析完成',
     'TesterStatus': '待机',

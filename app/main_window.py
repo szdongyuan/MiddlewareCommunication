@@ -5,6 +5,7 @@ import socket
 import threading
 import time
 from datetime import datetime
+from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtGui import QIcon
@@ -19,49 +20,71 @@ from app.service.log_manager import LogManager
 from app.utils import load_config, save_config, PLC_CONFIG_PATH, TCP_CONFIG_PATH
 from app.style import STYLESHEET
 
-FIELDS = [
-    ('plc_ip', 'PLC IP', ''), ('rack', '机架号 Rack', '0'),
-    ('slot', '槽号 Slot', '1'), ('db', 'DB 块号', '2'),
-    ('interval', '轮询间隔（毫秒）', '200'),
+PLC_FIELDS = [
+    ('plc_ip', 'PLC IP', ''), ('subnet_mask', '子网掩码', '255.255.255.0'),
+    ('db', 'DB 块号', '1'), ('interval', '轮询间隔（毫秒）', '200'),
+]
+TCP_FIELDS = [
     ('a_host', '希听地址', '127.0.0.1'), ('a_port', '希听端口', '9000'),
 ]
-PLC_KEYS = tuple(key for key, _, _ in FIELDS[:5])
-TCP_KEYS = tuple(key for key, _, _ in FIELDS[5:])
-HEARTBEAT_TIMEOUT_SECONDS = 5
+FIELDS = PLC_FIELDS + TCP_FIELDS
+PLC_KEYS = tuple(key for key, _, _ in PLC_FIELDS)
+TCP_KEYS = tuple(key for key, _, _ in TCP_FIELDS)
 
 
-class HeartbeatMonitor:
-    def __init__(self, timeout=HEARTBEAT_TIMEOUT_SECONDS):
-        """初始化心跳超时检查。"""
-        self.timeout = timeout
-        self.last_value = None
-        self.last_change = None
+def plc_network(ip, mask):
+    """检查 PLC IPv4 地址和连续的点分十进制子网掩码。"""
+    try:
+        address = IPv4Address(ip)
+    except ValueError:
+        raise ValueError('PLC IP 格式错误，例如 192.168.0.10') from None
+    try:
+        network = IPv4Network((address, mask), strict=False)
+    except ValueError:
+        raise ValueError('子网掩码无效，例如 255.255.255.0') from None
+    if str(network.netmask) != mask or network.prefixlen == 0:
+        raise ValueError('请填写有效的子网掩码，例如 255.255.255.0')
+    if address.is_multicast or address.is_unspecified or int(address) == 0xffffffff or (
+            network.prefixlen < 31 and address in (network.network_address, network.broadcast_address)):
+        raise ValueError('请填写 PLC 的主机 IP，不能使用网络地址、广播地址或组播地址')
+    return network
 
-    def observe(self, value, now):
-        """检查 PLC 心跳是否正常变化。"""
-        if value not in (0, 1):
-            raise ValueError(f'PLC 心跳值异常: {value}，应为 0 或 1')
-        if self.last_change is None or value != self.last_value:
-            self.last_value = value
-            self.last_change = now
-        elif now - self.last_change >= self.timeout:
-            raise TimeoutError(f'PLC 心跳超过 {self.timeout} 秒未变化')
+
+def network_hint(ip, mask):
+    """查询系统为目标选择的本机地址，不发送数据也不修改网卡。"""
+    network = plc_network(ip, mask)
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
+            route.connect((ip, 102))
+            local = route.getsockname()[0]
+    except OSError as exc:
+        return f'无法确定到 PLC {ip} 的本机出口，请检查网线和网卡配置（{exc}）'
+    text = f'PLC {ip}，子网掩码 {mask}，本机出口 IP {local}'
+    if IPv4Address(local) not in network:
+        text += '。不在同一网段，请核对网口或跨网段路由'
+    return text
 
 
 def parse_config(values):
-    """解析并检查界面中的连接配置。"""
-    result = dict(values)
-    for name in ('rack', 'slot', 'db', 'interval', 'a_port'):
+    """保存时只检查当前分组，连接时检查所有字段。"""
+    result = {key: value.strip() for key, value in values.items()}
+    if 'plc_ip' in result:
+        plc_network(result['plc_ip'], result['subnet_mask'])
+    if 'a_host' in result and not result['a_host']:
+        raise ValueError('希听地址不能为空')
+    for name in ('db', 'interval', 'a_port'):
+        if name not in result:
+            continue
         try:
-            result[name] = int(values[name])
+            result[name] = int(result[name])
         except ValueError:
             raise ValueError(f'{name} 必须填写整数') from None
-    if not values['plc_ip'].strip() or not values['a_host'].strip():
-        raise ValueError('PLC 和希听地址不能为空')
-    if any(result[x] < 0 for x in ('rack', 'slot')) or result['db'] < 1:
-        raise ValueError('DB 块号必须大于 0，机架和槽号不能为负数')
-    if not 1 <= result['a_port'] <= 65535 or result['interval'] < 50:
-        raise ValueError('端口为 1–65535，轮询间隔至少 50 毫秒')
+    if 'db' in result and not 1 <= result['db'] <= 65535:
+        raise ValueError('DB 块号应为 1–65535')
+    if 'interval' in result and result['interval'] < 50:
+        raise ValueError('轮询间隔至少 50 毫秒')
+    if 'a_port' in result and not 1 <= result['a_port'] <= 65535:
+        raise ValueError('希听端口应为 1–65535')
     return result
 
 class MainWindow(QMainWindow):
@@ -93,18 +116,18 @@ class MainWindow(QMainWindow):
         plc_grid, a_grid = QGridLayout(plc), QGridLayout(a)
         outer.addWidget(plc)
         outer.addWidget(a)
-        for i, (key, label, default) in enumerate(FIELDS):
-            grid = plc_grid if i < 5 else a_grid
-            index = i if i < 5 else i - 5
-            row, col = divmod(index, 2)
-            field = QLineEdit(str(saved.get(key, default)))
-            self.inputs[key] = field
-            grid.addWidget(QLabel(label), row, col * 2)
-            grid.addWidget(field, row, col * 2 + 1)
-            grid.setColumnStretch(col * 2 + 1, 1)
+        for grid, fields in ((plc_grid, PLC_FIELDS), (a_grid, TCP_FIELDS)):
+            for i, (key, label, default) in enumerate(fields):
+                row, col = divmod(i, 2)
+                field = QLineEdit(str(saved.get(key, default)))
+                self.inputs[key] = field
+                grid.addWidget(QLabel(label), row, col * 2)
+                grid.addWidget(field, row, col * 2 + 1)
+                grid.setColumnStretch(col * 2 + 1, 1)
+        self.inputs['subnet_mask'].setToolTip('用于核对本机出口 IP 与 PLC 的网段，不修改电脑或 PLC 的网络设置。')
         self.plc_save_button = QPushButton('保存 PLC 配置')
         self.plc_save_button.clicked.connect(lambda: self.save(PLC_KEYS, PLC_CONFIG_PATH, 'PLC'))
-        plc_grid.addWidget(self.plc_save_button, 3, 0, 1, 4, Qt.AlignLeft)
+        plc_grid.addWidget(self.plc_save_button, 2, 0, 1, 4, Qt.AlignLeft)
         self.tcp_save_button = QPushButton('保存希听配置')
         self.tcp_save_button.clicked.connect(lambda: self.save(TCP_KEYS, TCP_CONFIG_PATH, '希听'))
         a_grid.addWidget(self.tcp_save_button, 1, 0, 1, 4, Qt.AlignLeft)
@@ -119,6 +142,10 @@ class MainWindow(QMainWindow):
         buttons.addWidget(self.disconnect_button)
         buttons.addStretch()
         buttons.addWidget(self.status)
+        buttons.addWidget(QLabel('上位机心跳 M22.2'))
+        self.heartbeat_value = QLabel('—')
+        self.heartbeat_value.setToolTip('从 PLC 读回的上位机心跳值')
+        buttons.addWidget(self.heartbeat_value)
         outer.addLayout(buttons)
         outer.addWidget(QLabel('日志'))
         self.log = QPlainTextEdit()
@@ -149,7 +176,11 @@ class MainWindow(QMainWindow):
         """保存选定的连接配置。"""
         values = {key: self.inputs[key].text().strip() for key in keys}
         try:
+            parse_config(values)
             save_config(values, path, keys)
+        except ValueError as exc:
+            QMessageBox.warning(self, '配置错误', str(exc))
+            return
         except OSError as exc:
             QMessageBox.critical(self, '保存失败', str(exc))
             return
@@ -191,7 +222,7 @@ class MainWindow(QMainWindow):
 
     def run_bridge(self, config):
         """连接 PLC 和希听，在同一线程内处理心跳、指令及回复。"""
-        plc = PlcService(config['plc_ip'], config['rack'], config['slot'], config['db'])
+        plc = PlcService(config['plc_ip'], config['db'])
         sock = None
         layout_checked = False
         heartbeat_started = False
@@ -207,6 +238,7 @@ class MainWindow(QMainWindow):
 
         try:
             # 先确认项目7地址可读，连接本身不清除上一轮结果。
+            log(network_hint(config['plc_ip'], config['subnet_mask']))
             plc.signal_log = log
             plc.connect()
             plc.check_layout()
@@ -219,13 +251,16 @@ class MainWindow(QMainWindow):
             self.emit('status', 'PLC 与希听已连接')
             log('希听已连接，等待 PLC 初始化 M20.2')
             flow = PlcWorkflow(plc, send, log)
-            monitor, parser = HeartbeatMonitor(), JsonLines()
+            parser = JsonLines()
+            last_heartbeat = None
             heartbeat, next_heartbeat = False, time.monotonic()
             while not self.stop_event.is_set():
-                # 心跳独立于测试阶段，初始化和测试期间继续运行。
+                # 只显示本机心跳的回读值，不等待 PLC 发送心跳。
                 inputs = plc.read_inputs()
+                if plc.tester_heartbeat != last_heartbeat:
+                    last_heartbeat = plc.tester_heartbeat
+                    self.emit('heartbeat', '1' if last_heartbeat else '0')
                 now = time.monotonic()
-                monitor.observe(int(inputs['PlcHeartbeat']), now)
                 if now >= next_heartbeat:
                     heartbeat = not heartbeat
                     plc.write_bit('TesterHeartbeat', heartbeat)
@@ -253,7 +288,7 @@ class MainWindow(QMainWindow):
                 try:
                     plc.write_bit('TesterStatus', False)
                 except Exception as exc:
-                    log(f'无法复位待机位 M22.7，请检查 PLC 心跳和连接：{exc}')
+                    log(f'无法复位待机位 M22.7，请检查 PLC 连接：{exc}')
             if sock:
                 sock.close()
             if heartbeat_started:
@@ -276,8 +311,11 @@ class MainWindow(QMainWindow):
                     self.log.appendPlainText(text)
                 elif kind == 'status':
                     self.status.setText(text)
+                elif kind == 'heartbeat':
+                    self.heartbeat_value.setText(text)
                 elif kind == 'done':
                     self.status.setText(text)
+                    self.heartbeat_value.setText('—')
                     self.start_button.setEnabled(True)
                     self.plc_save_button.setEnabled(True)
                     self.tcp_save_button.setEnabled(True)

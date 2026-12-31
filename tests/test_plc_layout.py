@@ -1,24 +1,21 @@
 import struct
 import unittest
 
-from app.main_window import parse_config, HeartbeatMonitor, FIELDS
-from app.plc_layout import SN_OFFSETS, RESULT_OFFSETS, RESULT_END
+from app.main_window import parse_config, FIELDS
+from app.plc_layout import INPUT_BITS, OUTPUT_BITS, SN_OFFSETS, RESULT_OFFSETS, RESULT_END
 from app.plc_results import encode_station_results
 
 
 class PlcLayoutTests(unittest.TestCase):
-    def test_heartbeat_timeout_resets_on_change(self):
-        monitor = HeartbeatMonitor()
-        monitor.observe(0, 0)
-        monitor.observe(1, 4)
-        monitor.observe(1, 8)
-        with self.assertRaises(TimeoutError):
-            monitor.observe(1, 9)
+    def test_only_upper_computer_sends_heartbeat(self):
+        self.assertNotIn((20, 5), INPUT_BITS.values())
+        self.assertNotIn((20, 5), OUTPUT_BITS.values())
+        self.assertEqual(OUTPUT_BITS['TesterHeartbeat'], (22, 2))
 
     def test_connection_config_uses_project_7(self):
         cfg = {key: default for key, _, default in FIELDS}
         cfg['plc_ip'] = '127.0.0.1'
-        self.assertEqual(parse_config(cfg)['db'], 2)
+        self.assertEqual(parse_config(cfg)['db'], 1)
         self.assertEqual(SN_OFFSETS, (500, 600, 700, 800))
         self.assertEqual(RESULT_OFFSETS, (1400, 1420, 1440, 1470))
         self.assertEqual(RESULT_END, 1484)
